@@ -1,8 +1,6 @@
 <!DOCTYPE html>
 <html lang="de">
 <head>
-<link rel="manifest" href="manifest.json">
-<link rel="icon" type="image/png" href="icon-192.png">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sitzplan-Tool – Klassenraum</title>
@@ -265,19 +263,12 @@ td.pl{text-align:center;width:50px;color:var(--accent);font-weight:700}
 
 /* ---------- Druck ---------- */
 @page{size:A4 landscape;margin:10mm}
+#printArea{display:none}
 @media print{
-  html,body{height:auto;overflow:visible;background:#fff}
-  header,aside,#flyout,#selbar,.rh,.rhandle,#pop,.modal,#marq{display:none!important}
-  main{display:block}
-  #workspace{overflow:visible;display:block}
-  #wrap{margin:0}
-  #title{border-color:transparent!important;background:transparent!important}
-  #title:placeholder-shown{visibility:hidden}
-  .item.sel{outline:none}
-  .t-text{border-color:transparent!important}
-  .seat:not(.full){border-color:transparent!important;background:transparent!important}
-  .seat .ph{display:none!important}
-  #room{left:10px!important;top:46px!important}
+  html,body{height:auto!important;overflow:visible!important;background:#fff!important;display:block!important}
+  body>*:not(#printArea){display:none!important}
+  #printArea{display:flex!important;align-items:flex-start;justify-content:center;overflow:hidden;page-break-inside:avoid;break-inside:avoid}
+  #printArea img{display:block}
   *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 }
 /* ======== Bedienelemente: modernes Design mit Linien-Icons ======== */
@@ -348,7 +339,6 @@ main{padding:10px 12px 12px 0;gap:10px}
 #selbar button.sb span{font-size:12px;font-weight:600}
 #selbar button.del:hover{background:rgba(210,59,48,.35)}
 #selbar .fsw button{height:32px;padding:0 8px;border-radius:8px;font-weight:700}
-@media print{header#top,#bar{display:none!important} main{padding:0}}
 </style>
 </head>
 <body>
@@ -1423,10 +1413,24 @@ $('#customTxt').addEventListener('keydown',e=>{if(e.key==='Enter') addCustom();}
 
 function stamp(){const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 function safeName(s){return (s||'').replace(/[^\p{L}\p{N} _.-]/gu,'').trim().replace(/\s+/g,'_');}
-function download(name,text,type){
-  const blob=new Blob([text],{type}); const a=document.createElement('a');
-  a.href=URL.createObjectURL(blob); a.download=name; document.body.appendChild(a); a.click();
+function plainDownload(name,blob){
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; document.body.appendChild(a); a.click();
   setTimeout(()=>{URL.revokeObjectURL(a.href); a.remove();},800);
+}
+/* Öffnet in Chrome/Edge das normale Speichern-Fenster (Ort und Dateiname wählbar); andere Browser laden in „Downloads“ */
+async function saveBlob(name,mime,ext,desc,makeBlob){
+  if(window.showSaveFilePicker){
+    let handle;
+    try{ handle=await window.showSaveFilePicker({suggestedName:name,types:[{description:desc,accept:{[mime.split(';')[0]]:['.'+ext]}}]}); }
+    catch(e){ if(e&&e.name==='AbortError') return; handle=null; }
+    if(handle){ try{ const blob=await makeBlob(); const w=await handle.createWritable(); await w.write(blob); await w.close(); return; }catch(e){} }
+  }
+  plainDownload(name,await makeBlob());
+}
+function download(name,text,type){
+  const ext=(name.split('.').pop()||'').toLowerCase();
+  const desc=ext==='json'?'Sitzplan-Datei':ext==='csv'?'CSV-Tabelle':'Datei';
+  saveBlob(name,type,ext,desc,async()=>new Blob([text],{type}));
 }
 $('#bSave').onclick=()=>download(`Sitzplan_${safeName(S.title)||'Klasse'}_${stamp()}.json`,JSON.stringify(Object.assign({app:'sitzplan-tool',version:1},S),null,1),'application/json');
 $('#bLoad').onclick=()=>$('#fLoad').click();
@@ -1442,21 +1446,32 @@ $('#fLoad').onchange=e=>{
   });
 };
 let zoomBeforePrint=null;
-window.addEventListener('beforeprint',()=>{
-  if(printing){printing=false; if(zoomBeforePrint!=null) zoom=zoomBeforePrint;}
-  zoomBeforePrint=zoom; sel=[]; renderSel(); closePop();
+/* Drucken: Der Plan wird wie beim Bild-Export gezeichnet und als ein Bild auf genau eine A4-Seite gesetzt.
+   Größe so, dass Schriftgrößen in pt stimmen (12 pt = 12 pt auf dem Papier). */
+const printArea=document.createElement('div'); printArea.id='printArea'; document.body.appendChild(printArea);
+function buildPrint(){
   const r=S.textRot||0, RW=r%180?S.room.h:S.room.w, RH=r%180?S.room.w:S.room.h, portrait=RH>RW*1.05;
   let ps=document.getElementById('pageStyle'); if(!ps){ps=document.createElement('style'); ps.id='pageStyle'; document.head.appendChild(ps);}
   ps.textContent=`@page{size:A4 ${portrait?'portrait':'landscape'};margin:10mm}`;
-  zoom=printZoomFor(S.room,r); applyZoom();
-  const z=zoom, w=S.room.w, h=S.room.h;
-  printing=true;
-  room.style.transform=`scale(${z})`+(r===180?` translate(${w}px,${h}px) rotate(180deg)`:r===90?` translate(0px,${w}px) rotate(-90deg)`:r===270?` translate(${h}px,0px) rotate(90deg)`:'');
-  $('#title').style.left='10px'; $('#title').style.width=(RW*z)+'px';
-  const lb=$('#legendBar'); lb.style.left='10px'; lb.style.width=(RW*z)+'px'; lb.style.top=(46+RH*z+16)+'px';
-});
-window.addEventListener('afterprint',()=>{printing=false; if(zoomBeforePrint!=null){zoom=zoomBeforePrint; applyZoom();}});
-$('#bPrint').onclick=()=>window.print();
+  const pageW=portrait?718:1047, pageH=portrait?1047:718;           // druckbare Fläche in CSS-Pixeln (A4 minus 2 × 10 mm)
+  const z=printZoomFor(S.room,r);
+  const {cv,W,H}=renderPlanCanvas({pad:16,K:3,minW:1});
+  let w=W*z, h=H*z; const f=Math.min(1,(pageW-2)/w,(pageH-2)/h); w*=f; h*=f;  // passt immer auf eine Seite
+  printArea.dataset.scale=f.toFixed(3);
+  printArea.innerHTML='';
+  const img=new Image(); img.src=cv.toDataURL('image/png'); img.style.width=w+'px'; img.style.height=h+'px';
+  printArea.style.width=pageW+'px'; printArea.style.height=(pageH-4)+'px';
+  printArea.appendChild(img);
+  return img;
+}
+window.addEventListener('beforeprint',()=>{ if(!printArea.firstChild||!printArea.dataset.ready) buildPrint(); });
+window.addEventListener('afterprint',()=>{ printArea.dataset.ready=''; printArea.innerHTML=''; });
+$('#bPrint').onclick=()=>{
+  sel=[]; renderSel(); closePop();
+  const img=buildPrint(); printArea.dataset.ready='1';
+  const go=()=>setTimeout(()=>window.print(),30);
+  if(img.complete) go(); else {img.onload=go; img.onerror=go;}
+};
 
 /* ---------------- Export als Bild (PNG) ---------------- */
 const FONT='-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif';
@@ -1563,10 +1578,20 @@ function drawText(c,it){
   c.font=`600 ${fs}px ${FONT}`; c.fillStyle='#2b1d10'; c.textAlign='center'; c.textBaseline='middle';
   const L=String(it.text||'').split('\n'); L.forEach((l,i)=>c.fillText(l,0,(i-(L.length-1)/2)*fs*1.2));
 }
-function exportPNG(){
-  const K=3, pad=40, wall=10, top=S.title?64:30, legH=S.showMarks?56:24;
+function legendParts(){return [['Mündliche Mitarbeit (Qn = Quantität · Ql = Qualität):',null]].concat(MARKS.map(m=>[{'++':'sehr gut','+':'gut','o':'befriedigend','-':'ausreichend','--':'mangelhaft'}[m],m]));}
+function renderPlanCanvas(o){
+  o=o||{};
+  const K=o.K||3, pad=o.pad||40, wall=10, top=S.title?64:30;
   const tr=S.textRot||0, RW=tr%180?S.room.h:S.room.w, RH=tr%180?S.room.w:S.room.h;
-  const W=Math.max(RW+2*pad,S.showMarks?900:360), H=top+RH+pad/2+legH, px=(W-RW)/2;
+  // Legende: passt sie nicht in eine Zeile, wird sie zweizeilig
+  const mc=document.createElement('canvas').getContext('2d');
+  const parts=legendParts(), wOf=([t,m])=>{mc.font=m?`13px ${FONT}`:`600 13px ${FONT}`; return mc.measureText(t).width+(m?30:0);};
+  const lw=parts.map(wOf), gap=14, oneLine=lw.reduce((a,b)=>a+b,0)+gap*(parts.length-1);
+  let W=Math.max(RW+2*pad,o.minW||0);
+  if(S.showMarks&&!o.minW) W=Math.max(W,Math.min(oneLine+2*pad,900));
+  const twoLines=S.showMarks&&oneLine>W-2*pad+2;
+  const legH=S.showMarks?(twoLines?80:56):24;
+  const H=top+RH+pad/2+legH, px=(W-RW)/2;
   const cv=document.createElement('canvas'); cv.width=Math.round(W*K); cv.height=Math.round(H*K);
   const c=cv.getContext('2d'); c.scale(K,K);
   c.fillStyle='#fff'; c.fillRect(0,0,W,H);
@@ -1584,19 +1609,23 @@ function exportPNG(){
   });
   c.restore(); TR=0;
   if(S.showMarks){
-    const ly=top+RH+wall+28, parts=[['Mündliche Mitarbeit (Qn = Quantität · Ql = Qualität):',null]].concat(MARKS.map(m=>[{'++':'sehr gut','+':'gut','o':'befriedigend','-':'ausreichend','--':'mangelhaft'}[m],m]));
-    c.font=`13px ${FONT}`;
-    const widths=parts.map(([t,m])=>{c.font=m?`13px ${FONT}`:`600 13px ${FONT}`; return c.measureText(t).width+(m?30:0);});
-    let lx=W/2-(widths.reduce((a,b)=>a+b,0)+14*(parts.length-1))/2;
-    parts.forEach(([t,m],i)=>{
-      if(m){drawBadge(c,lx+12,ly,m,12,24); lx+=30;}
-      c.font=m?`13px ${FONT}`:`600 13px ${FONT}`; c.fillStyle='#3b4652'; c.textAlign='left'; c.textBaseline='middle';
-      c.fillText(t,lx,ly); lx+=c.measureText(t).width+14;
-    });
+    const drawRow=(list,ly)=>{
+      const ws=list.map(wOf); let lx=W/2-(ws.reduce((a,b)=>a+b,0)+gap*(list.length-1))/2;
+      list.forEach(([t,m])=>{
+        if(m){drawBadge(c,lx+12,ly,m,12,24); lx+=30;}
+        c.font=m?`13px ${FONT}`:`600 13px ${FONT}`; c.fillStyle='#3b4652'; c.textAlign='left'; c.textBaseline='middle';
+        c.fillText(t,lx,ly); lx+=c.measureText(t).width+gap;
+      });
+    };
+    const ly=top+RH+wall+28;
+    if(twoLines){drawRow(parts.slice(0,1),ly); drawRow(parts.slice(1),ly+24);} else drawRow(parts,ly);
   }
+  return {cv,W,H};
+}
+function exportPNG(){
+  const {cv}=renderPlanCanvas();
   const name=`Sitzplan_${safeName(S.title)||'Klasse'}_${stamp()}.png`;
-  cv.toBlob(b=>{const a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download=name; document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href); a.remove();},800);},'image/png');
-  return cv;
+  saveBlob(name,'image/png','png','PNG-Bild',()=>new Promise(r=>cv.toBlob(r,'image/png')));
 }
 $('#bPng').onclick=exportPNG;
 
